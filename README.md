@@ -118,6 +118,11 @@ response. Good to know:
 
 - If you already had a status line, it keeps showing: the helper runs your
   command and prints its output.
+- If you didn't, the helper prints a short line of its own: your limits, how
+  full the context window is, and the model with its effort, fast mode and
+  thinking settings, for example
+  `5h 40%  ·  7d 52%  ·  ctx 34%  ·  Opus 5.5 high think`. Only the limits are
+  kept; the rest is printed and forgotten.
 - Your original settings file is backed up once to
   `%LOCALAPPDATA%\OrbMet\backups` before the first change.
 - **Disconnect** puts your previous status line back exactly as it was.

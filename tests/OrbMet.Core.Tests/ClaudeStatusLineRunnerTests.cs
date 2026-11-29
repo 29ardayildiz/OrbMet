@@ -153,13 +153,107 @@ public class ClaudeStatusLineRunnerTests
             "{\"session_id\":\"very-secret\",\"cwd\":\"C:\\\\Users\\\\user\"," +
             "\"model\":{\"display_name\":\"Opus\"}}");
 
-        Assert.Equal("OrbMet", output);
+        Assert.Equal("Opus", output);
         var text = File.ReadAllText(Path.Combine(diagnostics, "claude-statusline.json"));
         Assert.Contains("\"hasRateLimits\":false", text, StringComparison.Ordinal);
         Assert.Contains("\"jsonReadable\":true", text, StringComparison.Ordinal);
         Assert.DoesNotContain("very-secret", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Opus", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Users", text, StringComparison.Ordinal);
+    }
+
+    // The documented session fields next to the limits.
+    private const string SessionPayload =
+        "{\"session_id\":\"raw-session-secret\"," +
+        "\"model\":{\"id\":\"claude-opus-5-5\",\"display_name\":\"Claude Opus 5.5 (1M context)\"}," +
+        "\"context_window\":{\"context_window_size\":1000000,\"used_percentage\":34.4,\"remaining_percentage\":65.6}," +
+        "\"effort\":{\"level\":\"high\"},\"fast_mode\":true,\"thinking\":{\"enabled\":true}," +
+        "\"rate_limits\":{\"five_hour\":{\"used_percentage\":23,\"resets_at\":1738425600}," +
+        "\"seven_day\":{\"used_percentage\":41,\"resets_at\":1738857600}}}";
+
+    [Fact]
+    public async Task TheDefaultLineAddsContextAndTheModelAfterTheLimits()
+    {
+        using var temp = new TempDirectory();
+        var runner = BuildRunner(temp, new FakeChainRunner(), out _);
+
+        var output = await RunAsync(runner, SessionPayload);
+
+        Assert.Equal("5h 23%  ·  7d 41%  ·  ctx 34%  ·  Opus 5.5 high fast think", output);
+    }
+
+    [Fact]
+    public async Task WhatThePayloadLeavesOutIsLeftOutOfTheLine()
+    {
+        using var temp = new TempDirectory();
+        var runner = BuildRunner(temp, new FakeChainRunner(), out _);
+
+        // Early in a session the context figure is null; fast and thinking off.
+        var early = await RunAsync(
+            runner,
+            "{\"model\":{\"display_name\":\"Sonnet 5.5\"},\"context_window\":{\"used_percentage\":null}," +
+            "\"fast_mode\":false,\"thinking\":{\"enabled\":false}}");
+        var noModel = await RunAsync(runner, "{\"context_window\":{\"used_percentage\":12}}");
+
+        Assert.Equal("Sonnet 5.5", early);
+        Assert.Equal("ctx 12%", noModel);
+    }
+
+    [Fact]
+    public async Task OddSessionFieldsNeverCostTheCapture()
+    {
+        using var temp = new TempDirectory();
+        var runner = BuildRunner(temp, new FakeChainRunner(), out _);
+
+        var output = await RunAsync(
+            runner,
+            "{\"model\":{\"display_name\":\"Opus\\u001b[31m 5.5\"},\"context_window\":5,\"effort\":{\"level\":\"very-high!\"}," +
+            "\"fast_mode\":\"yes\",\"thinking\":true," +
+            "\"rate_limits\":{\"five_hour\":{\"used_percentage\":23,\"resets_at\":1738425600}}}");
+
+        Assert.Equal("5h 23%  ·  Opus[31m 5.5", output);
+        var capture = new ClaudeCaptureStore(temp.Combine("captures", "claude")).ReadNewest(Now);
+        Assert.Equal(23, capture!.Windows.Single().UsedPercent);
+    }
+
+    [Fact]
+    public async Task TheSessionPartIsPrintedButNeverStored()
+    {
+        using var temp = new TempDirectory();
+        var runner = BuildRunner(temp, new FakeChainRunner(), out _);
+
+        await RunAsync(runner, SessionPayload);
+
+        var text = string.Concat(Directory.EnumerateFiles(temp.Combine("captures", "claude")).Select(File.ReadAllText));
+        Assert.Contains("five_hour", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Opus", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("context", text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("high", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AChainedLineIsLeftAsTheUserMadeIt()
+    {
+        using var temp = new TempDirectory();
+        var chain = new FakeChainRunner { Result = "my own status line" };
+        var runner = BuildRunner(temp, chain, out var store);
+        SetPreviousCommand(store, "myline.sh");
+
+        var output = await RunAsync(runner, SessionPayload);
+
+        Assert.Equal("my own status line", output);
+    }
+
+    [Theory]
+    [InlineData("Claude Opus 5.5 (1M context)", "Opus 5.5")]
+    [InlineData("Opus", "Opus")]
+    [InlineData("  claude Haiku 4.5  ", "Haiku 4.5")]
+    [InlineData("A model with a very long display name indeed", "A model with a very long")]
+    public void TheModelNameIsKeptShort(string displayName, string shown)
+    {
+        var session = ClaudeSessionInfo.Read($"{{\"model\":{{\"display_name\":\"{displayName}\"}}}}");
+
+        Assert.Equal(shown, session!.Model);
     }
 
     private sealed class FakeChainRunner : IStatusLineChainRunner

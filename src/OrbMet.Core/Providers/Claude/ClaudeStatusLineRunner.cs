@@ -63,7 +63,8 @@ public sealed class ClaudeStatusLineRunner
             }
         }
 
-        await WriteAsync(output, DefaultStatusLine.Build(record), cancellationToken).ConfigureAwait(false);
+        var line = DefaultStatusLine.Build(record, ClaudeSessionInfo.Read(text));
+        await WriteAsync(output, line, cancellationToken).ConfigureAwait(false);
     }
 
     private bool TrySave(ClaudeCaptureRecord record)
